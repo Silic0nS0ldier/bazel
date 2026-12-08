@@ -70,6 +70,10 @@ jobs:
           - ubuntu-24.04 # linux-x86_64
           - ubuntu-24.04-arm # linux-arm64
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      # Remote cache manifest discovery.
+      actions: read
     steps:
       - uses: actions/checkout@v7
       # Version from `packageManager` in package.json.
@@ -79,10 +83,42 @@ jobs:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Bazel remote cache (and remote downloader) backed by GitHub Actions cache.
+      - id: remote_cache
+        uses: Silic0nS0ldier/bazel-github-actions-cache-v2@11169843f5e08bf7e0692eab0ebd002acf1988c8 # pre-20261203T110140Z
+        with:
+          # `auto` only writes on pushes; evergreen runs are dispatches. Publishing is restricted
+          # to the formulas branch (see `plan`), so every run here is trusted.
+          write: true
+          # Applies to initial manifest discovery and individual operations thereafter.
+          backend-timeout-seconds: 120
+          # Packs are staged on the runner's disk until published. When publication stalls (e.g. the
+          # 10 GB cache quota is full) that staging grows unbounded and exhausts the disk, killing
+          # the runner rather than the build. Fail the request instead.
+          fail-on-cache-error: true
+          pack-size-mb: 32
+          # Defaults collide across matrix jobs.
+          usage-artifact: bazel-cache-usage-${{ matrix.formula.tag }}-${{ matrix.runner }}
+          log-artifact: bazel-cache-server-log-${{ matrix.formula.tag }}-${{ matrix.runner }}
+        # The cache is an optimisation; build from scratch without it.
+        continue-on-error: true
       - uses: bazel-contrib/setup-bazel@0.19.2
         with:
           # Puts Bazelisk on PATH as `bazel`; without this the action relies on a preinstalled copy.
           bazelisk-version: 1.31.0
+          # Written to the user bazelrc, which applies to the Bazel checkout the tool builds in.
+          bazelrc: |
+            startup --experimental_remote_repo_contents_cache
+            common --color=yes
+            common --curses=no
+            common --show_progress_rate_limit=5
+            # GH Actions runners are ephemeral, local disk caches offer no value.
+            common --repo_contents_cache=
+            common --remote_cache=${{ steps.remote_cache.outputs.grpc-url || '' }}
+            common --remote_upload_local_results=${{ steps.remote_cache.outputs.writable || 'false' }}
+            # `experimental_` names are what Bazel 9 (used to build Bazel 10) understands; Bazel 10 keeps them as aliases.
+            common --experimental_remote_downloader=${{ steps.remote_cache.outputs.grpc-url || '' }}
+            common --experimental_remote_downloader_local_fallback
       - env:
           NAME: ${{ matrix.formula.name }}
           COMMIT: ${{ matrix.formula.commit }}
