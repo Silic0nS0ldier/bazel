@@ -1,0 +1,132 @@
+# Responsible for building the requested formula and publishing it as a release against this repository.
+# Triggered by formula changes or manually (e.g. by evergreen workflow).
+# Skips if no formula changes are detected.
+name: Publish Formula
+
+on:
+  push:
+    branches:
+      - formulas
+    paths:
+      - 'formulas/**'
+  workflow_dispatch:
+    inputs:
+      formula:
+        description: 'Formula to publish'
+        required: true
+      force:
+        description: 'Rebuild even if a release already exists for the resolved commit'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    # Manual dispatch can target any ref; only publish from the formulas branch.
+    if: github.ref == 'refs/heads/formulas'
+    runs-on: ubuntu-24.04
+    outputs:
+      formulas: ${{ steps.plan.outputs.formulas }}
+    steps:
+      - uses: actions/checkout@v7
+      # Version from `packageManager` in package.json.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          FORMULA: ${{ inputs.formula }}
+          FORCE: ${{ inputs.force }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            args=(--formula "$FORMULA")
+            [ "$FORCE" = true ] && args+=(--force)
+          elif [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            # New branch; no pre-push commit to compare against.
+            args=(--changed-since "$(git hash-object -t tree /dev/null)")
+          else
+            # Only the pre-push commit is needed to diff against (full history is the whole Bazel repo).
+            git fetch --depth=1 origin "$BEFORE"
+            args=(--changed-since "$BEFORE")
+          fi
+          pnpm run formula plan "${args[@]}"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.formulas != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        formula: ${{ fromJSON(needs.plan.outputs.formulas) }}
+        runner:
+          - ubuntu-24.04 # linux-x86_64
+          - ubuntu-24.04-arm # linux-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      # Version from `packageManager` in package.json.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          # Puts Bazelisk on PATH as `bazel`; without this the action relies on a preinstalled copy.
+          bazelisk-version: 1.31.0
+      - env:
+          NAME: ${{ matrix.formula.name }}
+          COMMIT: ${{ matrix.formula.commit }}
+        run: pnpm run formula build --formula "$NAME" --commit "$COMMIT" --work-dir "$RUNNER_TEMP/formula" --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.formula.tag }}-${{ matrix.runner }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [plan, build]
+    if: needs.plan.outputs.formulas != '[]'
+    strategy:
+      matrix:
+        formula: ${{ fromJSON(needs.plan.outputs.formulas) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ matrix.formula.tag }}-*
+          merge-multiple: true
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ matrix.formula.tag }}
+          NAME: ${{ matrix.formula.name }}
+          BRANCH: ${{ matrix.formula.branch }}
+          COMMIT: ${{ matrix.formula.commit }}
+        run: |
+          cat > notes.md <<EOF
+          Built from formula [\`formulas/$NAME.json\`](https://github.com/$GH_REPO/blob/$GITHUB_SHA/formulas/$NAME.json),
+          upstream [\`$BRANCH\` @ \`$COMMIT\`](https://github.com/bazelbuild/bazel/commit/$COMMIT).
+
+          **Unsupported**; intended for data collection such as benchmarking.
+
+          To use with Bazelisk, set \`.bazelversion\` to \`${GH_REPO%%/*}/$TAG\`.
+          EOF
+          # A forced rebuild replaces the existing release.
+          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "$NAME ($BRANCH @ ${COMMIT:0:12})" \
+            --notes-file notes.md
