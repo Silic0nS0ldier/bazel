@@ -31,6 +31,26 @@ function run(command: string, args: string[], cwd: string): Promise<void> {
   });
 }
 
+/**
+ * Flags selecting upstream's hermetic LLVM toolchain (`--config=llvm` in Bazel's `.bazelrc`),
+ * so the binary targets the toolchain's minimum glibc (2.28) and bundles libc++, rather than
+ * linking against the build host's glibc and libstdc++.
+ */
+async function hermeticToolchainFlags(sourceDir: string): Promise<string[]> {
+  if (process.platform !== "linux") {
+    return [];
+  }
+  const bazelrc = await readFile(path.join(sourceDir, ".bazelrc"), "utf8");
+  if (!/^common:llvm\s/m.test(bazelrc)) {
+    throw new Error("Upstream .bazelrc lacks `--config=llvm`; cannot build a portable Linux binary");
+  }
+  const cpu = ({ x64: "x86_64", arm64: "aarch64" } as Record<string, string>)[process.arch];
+  if (cpu === undefined) {
+    throw new Error(`Unsupported architecture: ${process.arch}`);
+  }
+  return ["--config=llvm", `--platforms=@llvm//platforms:linux_${cpu}`];
+}
+
 async function checkout(formula: ResolvedFormula, dir: string): Promise<void> {
   await mkdir(dir, { recursive: true });
   await run("git", ["init", "--quiet"], dir);
@@ -45,8 +65,15 @@ export async function build(formula: ResolvedFormula, workDir: string, outDir: s
   // `bazel` is expected to be Bazelisk, honouring the checkout's `.bazelversion`.
   await run(
     "bazel",
-    // The tag is a valid Bazel version, preserving `bazel_compatibility` semantics (see `releaseTag`).
-    ["build", "//src:bazel", "--compilation_mode=opt", "--stamp", `--embed_label=${formula.tag}`],
+    [
+      "build",
+      "//src:bazel",
+      "--compilation_mode=opt",
+      "--stamp",
+      // The tag is a valid Bazel version, preserving `bazel_compatibility` semantics (see `releaseTag`).
+      `--embed_label=${formula.tag}`,
+      ...(await hermeticToolchainFlags(sourceDir)),
+    ],
     sourceDir,
   );
 
