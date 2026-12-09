@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 export const UPSTREAM_REPOSITORY = "https://github.com/bazelbuild/bazel.git";
+const UPSTREAM_RAW_URL = "https://raw.githubusercontent.com/bazelbuild/bazel";
 export const FORMULAS_DIR = path.join(import.meta.dirname, "..", "formulas");
 
 export type FormulaName = string & { __FormulaName: unknown };
@@ -22,13 +23,19 @@ export type Formula = {
 /** A formula pinned to a specific upstream commit. */
 export type ResolvedFormula = Formula & {
   commit: CommitSha;
+  /** Upstream `MODULE.bazel` version at `commit`. */
+  version: string;
   /** Hash of the formula's build inputs. */
   hash: string;
-  /** Release tag, also usable as a Bazelisk fork version (`<owner>/<tag>`). */
+  /**
+   * Release tag, Bazelisk fork version (`<owner>/<tag>`) and embedded Bazel version.
+   * Shaped as `X.Y.Z-<word>` as Bazelisk accepts no other free-form fork versions.
+   */
   tag: string;
 };
 
-const NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
+// Restricted so tags stay within Bazelisk's `X.Y.Z-<word>` version pattern.
+const NAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 export function parseFormulaName(value: string): FormulaName {
@@ -121,12 +128,38 @@ export function formulaHash(formula: Formula): string {
   return createHash("sha256").update(JSON.stringify(inputs)).digest("hex").slice(0, 8);
 }
 
-export function releaseTag(name: FormulaName, commit: CommitSha, hash: string): string {
-  return `${name}-${commit.slice(0, 12)}-${hash}`;
+export async function resolveVersion(commit: CommitSha): Promise<string> {
+  const url = `${UPSTREAM_RAW_URL}/${commit}/MODULE.bazel`;
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch ${url}: HTTP ${response.status}`);
+  }
+  const version = /module\([^)]*?\bversion\s*=\s*"([^"]+)"/s.exec(await response.text())?.[1];
+  if (version === undefined) {
+    throw new Error(`Could not determine Bazel version from ${url}`);
+  }
+  return version;
+}
+
+/**
+ * `<X.Y.Z>-[pre_]<name>_<commit>_<hash>`, e.g. `10.0.0-evergreen_10_870553694227_58b2dd0f`.
+ * - Bazelisk only accepts `X.Y.Z-<word>` (`\w` characters) for an arbitrary fork release.
+ * - Bazel compares any suffix as equal to the release, except `-pre*`, which marks a prerelease;
+ *   `pre_` keeps that for upstream prerelease versions (e.g. `10.0.0-prerelease`).
+ */
+export function releaseTag(name: FormulaName, version: string, commit: CommitSha, hash: string): string {
+  const match = /^(\d+\.\d+\.\d+)(.*)$/.exec(version);
+  if (match === null) {
+    throw new Error(`Unsupported upstream version: ${JSON.stringify(version)}`);
+  }
+  const [, release, suffix] = match;
+  const pre = suffix === "" ? "" : "pre_";
+  return `${release}-${pre}${name}_${commit.slice(0, 12)}_${hash}`;
 }
 
 export async function resolveFormula(formula: Formula, commit?: CommitSha): Promise<ResolvedFormula> {
   const pinned = commit ?? (await resolveBranch(formula.branch));
+  const version = await resolveVersion(pinned);
   const hash = formulaHash(formula);
-  return { ...formula, commit: pinned, hash, tag: releaseTag(formula.name, pinned, hash) };
+  return { ...formula, commit: pinned, version, hash, tag: releaseTag(formula.name, version, pinned, hash) };
 }

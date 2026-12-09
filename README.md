@@ -9,7 +9,7 @@ Prebuilt binaries will be published in this repository, however they are _not_ s
 Each `formulas/<name>.json` (see `formula.schema.json`) names an upstream `bazelbuild/bazel` branch to build.
 Evergreen formulas are rebuilt weekly when their branch has moved.
 
-Releases are tagged `<name>-<upstream commit>-<formula hash>` and can be used with Bazelisk by setting `.bazelversion` to `Silic0nS0ldier/<tag>`.
+Releases are tagged `<version>-<name>_<upstream commit>_<formula hash>` (e.g. `10.0.0-evergreen_10_36ba6e2b1d6c_58b2dd0f`), the only free-form shape Bazelisk accepts for forks. Formula names are therefore limited to letters, digits and `_`. Releases can be used with Bazelisk by setting `.bazelversion` to `Silic0nS0ldier/<tag>`.
 
 ## Tool
 

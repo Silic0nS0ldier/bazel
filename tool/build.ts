@@ -6,7 +6,6 @@ import path from "node:path";
 import { UPSTREAM_REPOSITORY, type ResolvedFormula } from "./formula.ts";
 
 export type BuildResult = {
-  label: string;
   binary: string;
   checksum: string;
 };
@@ -39,29 +38,15 @@ async function checkout(formula: ResolvedFormula, dir: string): Promise<void> {
   await run("git", ["checkout", "--quiet", "--detach", "FETCH_HEAD"], dir);
 }
 
-/**
- * Version embedded in the binary.
- * Keeps the upstream release number so `bazel_compatibility` checks still apply; the
- * `+...` suffix compares equal to no suffix (see upstream `BazelVersion`).
- */
-async function embedLabel(formula: ResolvedFormula, dir: string): Promise<string> {
-  const moduleFile = await readFile(path.join(dir, "MODULE.bazel"), "utf8");
-  const version = /module\([^)]*?\bversion\s*=\s*"([^"]+)"/s.exec(moduleFile)?.[1];
-  if (version === undefined) {
-    throw new Error("Could not determine Bazel version from MODULE.bazel");
-  }
-  return `${version}+${formula.tag}`;
-}
-
 export async function build(formula: ResolvedFormula, workDir: string, outDir: string): Promise<BuildResult> {
   const sourceDir = path.join(workDir, "src");
   await checkout(formula, sourceDir);
-  const label = await embedLabel(formula, sourceDir);
 
   // `bazel` is expected to be Bazelisk, honouring the checkout's `.bazelversion`.
   await run(
     "bazel",
-    ["build", "//src:bazel", "--compilation_mode=opt", "--stamp", `--embed_label=${label}`],
+    // The tag is a valid Bazel version, preserving `bazel_compatibility` semantics (see `releaseTag`).
+    ["build", "//src:bazel", "--compilation_mode=opt", "--stamp", `--embed_label=${formula.tag}`],
     sourceDir,
   );
 
@@ -75,5 +60,5 @@ export async function build(formula: ResolvedFormula, workDir: string, outDir: s
   const checksum = `${binary}.sha256`;
   await writeFile(checksum, `${digest}  ${path.basename(binary)}\n`);
 
-  return { label, binary, checksum };
+  return { binary, checksum };
 }
