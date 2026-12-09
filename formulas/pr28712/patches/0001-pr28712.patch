@@ -1,0 +1,167 @@
+From 7455f796205e851d70b15b07f4e8401290af1a09 Mon Sep 17 00:00:00 2001
+From: Jordan Mele <jordan.mele@outlook.com.au>
+Date: Thu, 19 Feb 2026 04:08:16 +0000
+Subject: [PATCH 1/2] Document behavior of `execution_requirements` vs.
+ `exec_properties`
+
+---
+ .../lib/actions/ActionAnalysisMetadata.java   |  4 +--
+ .../StarlarkActionFactoryApi.java             | 31 +++++++++----------
+ .../StarlarkRuleContextApi.java               | 14 +++++++--
+ 3 files changed, 28 insertions(+), 21 deletions(-)
+
+diff --git a/src/main/java/com/google/devtools/build/lib/actions/ActionAnalysisMetadata.java b/src/main/java/com/google/devtools/build/lib/actions/ActionAnalysisMetadata.java
+index 1b64482ec6e870..0a972aa398d37d 100644
+--- a/src/main/java/com/google/devtools/build/lib/actions/ActionAnalysisMetadata.java
++++ b/src/main/java/com/google/devtools/build/lib/actions/ActionAnalysisMetadata.java
+@@ -242,8 +242,8 @@ NestedSet<Artifact> getInputFilesForExtraAction(ActionExecutionContext actionExe
+   PlatformInfo getExecutionPlatform();
+ 
+   /**
+-   * Returns the execution requirements for this action, or an empty map if the action type does not
+-   * have access to execution requirements.
++   * Returns the execution properties for this action, or an empty map if the action type does not
++   * have access to execution properties.
+    */
+   default ImmutableMap<String, String> getExecutionInfo() {
+     return getExecProperties();
+diff --git a/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkActionFactoryApi.java b/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkActionFactoryApi.java
+index c2ea4f2f0b8430..2ad582f51bb6b7 100644
+--- a/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkActionFactoryApi.java
++++ b/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkActionFactoryApi.java
+@@ -112,6 +112,17 @@ public interface StarlarkActionFactoryApi extends StarlarkValue {
+ </ul>
+ 
+ This function must be top-level, i.e. lambdas and nested functions are not allowed.
++""";
++    static final String EXECUTION_REQUIREMENTS_DOC =
++"""
++Information for scheduling the action. See <a href="${link common-definitions#common.tags}">tags</a>
++for useful keys.
++
++<p><code>execution_requirements</code> is not to be confused with the
++<a href="${link common-definitions#common.exec_properties}"><code>exec_properties</code></a>
++rule attribute. Values will not be merged into the platform's execution properties, meaning they
++will only influnce spawn behavior. They will not be visible to remote executors.
++</p>
+ """;
+ 
+   @StarlarkMethod(
+@@ -382,10 +393,7 @@ void symlink(
+             defaultValue = "None",
+             named = true,
+             positional = false,
+-            doc =
+-                "Information for scheduling the action. See "
+-                    + "<a href=\"${link common-definitions#common.tags}\">tags</a> "
+-                    + "for useful keys."),
++            doc = EXECUTION_REQUIREMENTS_DOC),
+       })
+   void write(
+       FileApi output,
+@@ -529,10 +537,7 @@ void write(
+             defaultValue = "None",
+             named = true,
+             positional = false,
+-            doc =
+-                "Information for scheduling the action. See "
+-                    + "<a href=\"${link common-definitions#common.tags}\">tags</a> "
+-                    + "for useful keys."),
++            doc = EXECUTION_REQUIREMENTS_DOC),
+         @Param(
+             // TODO(bazel-team): The name here isn't accurate anymore.
+             // This is technically experimental, so folks shouldn't be too attached,
+@@ -783,10 +788,7 @@ void run(
+             defaultValue = "None",
+             named = true,
+             positional = false,
+-            doc =
+-                "Information for scheduling the action. See "
+-                    + "<a href=\"${link common-definitions#common.tags}\">tags</a> "
+-                    + "for useful keys."),
++            doc = EXECUTION_REQUIREMENTS_DOC),
+         @Param(
+             // TODO(bazel-team): The name here isn't accurate anymore.
+             // This is technically experimental, so folks shouldn't be too attached,
+@@ -961,10 +963,7 @@ void runShell(
+             defaultValue = "None",
+             named = true,
+             positional = false,
+-            doc =
+-                "Information for scheduling the created actions. See "
+-                    + "<a href=\"${link common-definitions#common.tags}\">tags</a> "
+-                    + "for useful keys."),
++            doc = EXECUTION_REQUIREMENTS_DOC),
+         @Param(
+             name = "exec_group",
+             allowedTypes = {
+diff --git a/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkRuleContextApi.java b/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkRuleContextApi.java
+index c3b79b991ca787..f2e4808d041a39 100644
+--- a/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkRuleContextApi.java
++++ b/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkRuleContextApi.java
+@@ -624,9 +624,17 @@ RunfilesApi runfiles(
+             named = true,
+             positional = false,
+             doc =
+-                "Information for scheduling the action to resolve this command. See "
+-                    + "<a href=\"${link common-definitions#common.tags}\">tags</a> "
+-                    + "for useful keys."),
++                """
++                Information for scheduling execution of command resolution. See
++                <a href="${link common-definitions#common.tags}">tags</a> for useful keys.
++
++                <p><code>execution_requirements</code> is not to be confused with the
++                <a href="${link common-definitions#common.exec_properties}"><code>exec_properties</code></a>
++                rule attribute. Values will not be merged into the platform's execution properties,
++                meaning they will only influnce spawn behavior. They will not be visible to remote
++                executors.
++                </p>
++                """),
+       },
+       useStarlarkThread = true)
+   Tuple resolveCommand(
+
+From 796677af9f551acfe468218d4e71d7fac3866565 Mon Sep 17 00:00:00 2001
+From: Jordan Mele <jordan.mele@outlook.com.au>
+Date: Thu, 30 Jul 2026 20:06:54 +1000
+Subject: [PATCH 2/2] Fixed typo, corrected `resolve_command` doc.
+
+---
+ .../lib/starlarkbuildapi/StarlarkActionFactoryApi.java   | 2 +-
+ .../lib/starlarkbuildapi/StarlarkRuleContextApi.java     | 9 +--------
+ 2 files changed, 2 insertions(+), 9 deletions(-)
+
+diff --git a/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkActionFactoryApi.java b/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkActionFactoryApi.java
+index 2ad582f51bb6b7..b190f1384b0605 100644
+--- a/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkActionFactoryApi.java
++++ b/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkActionFactoryApi.java
+@@ -121,7 +121,7 @@ public interface StarlarkActionFactoryApi extends StarlarkValue {
+ <p><code>execution_requirements</code> is not to be confused with the
+ <a href="${link common-definitions#common.exec_properties}"><code>exec_properties</code></a>
+ rule attribute. Values will not be merged into the platform's execution properties, meaning they
+-will only influnce spawn behavior. They will not be visible to remote executors.
++will only influence spawn behavior. They will not be visible to remote executors.
+ </p>
+ """;
+ 
+diff --git a/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkRuleContextApi.java b/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkRuleContextApi.java
+index f2e4808d041a39..ee74fb2525f7d5 100644
+--- a/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkRuleContextApi.java
++++ b/src/main/java/com/google/devtools/build/lib/starlarkbuildapi/StarlarkRuleContextApi.java
+@@ -625,15 +625,8 @@ RunfilesApi runfiles(
+             positional = false,
+             doc =
+                 """
+-                Information for scheduling execution of command resolution. See
++                Information to correctly resolve the command for the target action. See
+                 <a href="${link common-definitions#common.tags}">tags</a> for useful keys.
+-
+-                <p><code>execution_requirements</code> is not to be confused with the
+-                <a href="${link common-definitions#common.exec_properties}"><code>exec_properties</code></a>
+-                rule attribute. Values will not be merged into the platform's execution properties,
+-                meaning they will only influnce spawn behavior. They will not be visible to remote
+-                executors.
+-                </p>
+                 """),
+       },
+       useStarlarkThread = true)
