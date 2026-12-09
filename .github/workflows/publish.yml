@@ -76,6 +76,22 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
+      # Blocking, so later steps never see toolchains the background cleanup is deleting.
+      - name: Drop common toolchains from PATH
+        uses: ./.github/actions/runner-space
+        with:
+          run-cleanup: "false"
+      # Building Bazel needs a lot of disk; reclaim it while setup continues.
+      - name: Reclaim runner space
+        id: reclaim_space
+        uses: ./.github/actions/runner-space
+        background: true
+        with:
+          # Runs concurrently with later steps, so preserve what they use:
+          # - cached-node: setup-node's Node.js; skipping it also retains the rest of the toolcache,
+          #   which holds the Bazelisk installed by setup-bazel.
+          # - gh-cli: the action's default.
+          skip-components: cached-node,gh-cli
       # Version from `packageManager` in package.json.
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
@@ -128,6 +144,7 @@ jobs:
           name: ${{ matrix.formula.tag }}-${{ matrix.runner }}
           path: dist/*
           if-no-files-found: error
+      - cancel: reclaim_space
 
   release:
     needs: [plan, build]

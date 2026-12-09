@@ -1,0 +1,51 @@
+name: Maximize runner space
+
+description: Reclaim GitHub-hosted runner disk space and clear stale toolchain environment variables.
+
+inputs:
+  cleanup-profile:
+    description: "Cleanup mode passed to justinthelaw/maximize-github-runner-space"
+    required: false
+    default: "max"
+  run-cleanup:
+    description: "Set false to skip reclamation but still clear toolchain environment variables that otherwise would have been removed."
+    required: false
+    default: "true"
+  skip-components:
+    description: "Components to preserve; defaults to gh-cli, plus powershell on Windows."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Maximize runner disk space
+      if: inputs['run-cleanup'] == 'true'
+      uses: justinthelaw/maximize-github-runner-space@1405e66dd76b2abd1af227ecae08ffcea76a934d # v0.12.5
+      with:
+        cleanup-profile: ${{ inputs['cleanup-profile'] }}
+        skip-components: ${{ inputs['skip-components'] || (runner.os == 'Windows' && 'powershell,gh-cli' || 'gh-cli') }}
+
+    - name: Clear removed toolchain environment
+      if: runner.os != 'Windows'
+      run: |
+        {
+          echo "JAVA_HOME="
+          echo "ANDROID_HOME="
+          echo "ANDROID_SDK_ROOT="
+          echo "ANDROID_NDK_HOME="
+          echo "ANDROID_NDK_ROOT="
+          echo "ANDROID_SDK_HOME="
+        } >> "$GITHUB_ENV"
+      shell: bash
+
+    - name: Clear removed toolchain environment
+      if: runner.os == 'Windows'
+      run: |
+        Add-Content -Path $env:GITHUB_ENV -Value "JAVA_HOME="
+        Add-Content -Path $env:GITHUB_ENV -Value "ANDROID_HOME="
+        Add-Content -Path $env:GITHUB_ENV -Value "ANDROID_SDK_ROOT="
+        Add-Content -Path $env:GITHUB_ENV -Value "ANDROID_NDK_HOME="
+        Add-Content -Path $env:GITHUB_ENV -Value "ANDROID_NDK_ROOT="
+        Add-Content -Path $env:GITHUB_ENV -Value "ANDROID_SDK_HOME="
+      shell: pwsh
