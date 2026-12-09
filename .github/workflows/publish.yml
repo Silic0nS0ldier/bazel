@@ -168,6 +168,7 @@ jobs:
           NAME: ${{ matrix.formula.name }}
           BRANCH: ${{ matrix.formula.branch }}
           COMMIT: ${{ matrix.formula.commit }}
+          PATCHES: ${{ toJSON(matrix.formula.patches) }}
         run: |
           cat > notes.md <<EOF
           Built from formula [\`formulas/$NAME.json\`](https://github.com/$GH_REPO/blob/$GITHUB_SHA/formulas/$NAME.json),
@@ -177,6 +178,14 @@ jobs:
 
           To use with Bazelisk, set \`.bazelversion\` to \`${GH_REPO%%/*}/$TAG\`.
           EOF
+          if [ "$(jq length <<< "$PATCHES")" -gt 0 ]; then
+            {
+              echo
+              echo "Patches applied (in order):"
+              jq -r --arg base "https://github.com/$GH_REPO/blob/$GITHUB_SHA/formulas/$NAME/patches" \
+                '.[] | "- [`\(.file)`](\($base)/\(.file | @uri))"' <<< "$PATCHES"
+            } >> notes.md
+          fi
           # A forced rebuild replaces the existing release.
           gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
           gh release create "$TAG" dist/* \

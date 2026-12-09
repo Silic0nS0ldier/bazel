@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { UPSTREAM_REPOSITORY, type ResolvedFormula } from "./formula.ts";
+import { patchesDir, UPSTREAM_REPOSITORY, type ResolvedFormula } from "./formula.ts";
 
 export type BuildResult = {
   binary: string;
@@ -56,6 +56,9 @@ async function checkout(formula: ResolvedFormula, dir: string): Promise<void> {
   await run("git", ["init", "--quiet"], dir);
   await run("git", ["fetch", "--depth=1", "--no-tags", UPSTREAM_REPOSITORY, formula.commit], dir);
   await run("git", ["checkout", "--quiet", "--detach", "FETCH_HEAD"], dir);
+  for (const patch of formula.patches) {
+    await run("git", ["apply", "--verbose", path.join(patchesDir(formula.name), patch.file)], dir);
+  }
 }
 
 export async function build(formula: ResolvedFormula, workDir: string, outDir: string): Promise<BuildResult> {

@@ -1,7 +1,7 @@
 // Loading, validation and resolution of formulas (see `formula.schema.json`).
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -14,10 +14,18 @@ export const FORMULAS_DIR = path.join(import.meta.dirname, "..", "formulas");
 export type FormulaName = string & { __FormulaName: unknown };
 export type CommitSha = string & { __CommitSha: unknown };
 
+export type Patch = {
+  /** File name within `formulas/<name>/patches/`. */
+  file: string;
+  sha256: string;
+};
+
 export type Formula = {
   name: FormulaName;
   evergreen: boolean;
   branch: string;
+  /** Applied to the checkout in order (by file name). */
+  patches: Patch[];
 };
 
 /** A formula pinned to a specific upstream commit. */
@@ -58,8 +66,37 @@ export function formulaPath(name: FormulaName): string {
   return path.join(FORMULAS_DIR, `${name}.json`);
 }
 
+export function patchesDir(name: FormulaName): string {
+  return path.join(FORMULAS_DIR, name, "patches");
+}
+
+/** Every file in `formulas/<name>/patches/`, ordered by file name. */
+async function loadPatches(name: FormulaName): Promise<Patch[]> {
+  const dir = patchesDir(name);
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  });
+  const files = entries.map((entry) => {
+    if (!entry.isFile()) {
+      throw new Error(`Formula ${name}: ${path.join(dir, entry.name)} is not a patch file`);
+    }
+    return entry.name;
+  });
+  // Code unit order, so results don't depend on locale.
+  files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return Promise.all(
+    files.map(async (file) => ({
+      file,
+      sha256: createHash("sha256").update(await readFile(path.join(dir, file))).digest("hex"),
+    })),
+  );
+}
+
 /** Validates against `formula.schema.json` (kept in sync by hand to avoid dependencies). */
-function validate(name: FormulaName, data: unknown): Formula {
+function validate(name: FormulaName, data: unknown): Omit<Formula, "patches"> {
   const fail = (reason: string): never => {
     throw new Error(`Formula ${name} is invalid: ${reason}`);
   };
@@ -78,7 +115,7 @@ function validate(name: FormulaName, data: unknown): Formula {
 
 export async function loadFormula(name: FormulaName): Promise<Formula> {
   const text = await readFile(formulaPath(name), "utf8");
-  return validate(name, JSON.parse(text));
+  return { ...validate(name, JSON.parse(text)), patches: await loadPatches(name) };
 }
 
 export async function listFormulas(): Promise<Formula[]> {
@@ -90,18 +127,34 @@ export async function listFormulas(): Promise<Formula[]> {
   return Promise.all(names.map(loadFormula));
 }
 
-/** Formulas added or modified between `base` and `HEAD` (deletions are ignored). */
+/**
+ * Formulas whose definition or patches changed between `base` and `HEAD`.
+ * Deleted formulas are ignored.
+ */
 export async function listChangedFormulas(base: string): Promise<Formula[]> {
-  const { stdout } = await execFileAsync(
-    "git",
-    ["diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", "*.json"],
-    { cwd: FORMULAS_DIR },
-  );
-  const names = stdout
-    .split("\n")
-    .filter((line) => line.startsWith("formulas/") && line.endsWith(".json"))
-    .map(parseFormulaName);
-  return Promise.all([...new Set(names)].sort().map(loadFormula));
+  const { stdout } = await execFileAsync("git", ["diff", "--name-only", base, "HEAD", "--", "."], {
+    cwd: FORMULAS_DIR,
+  });
+  const names = new Set<FormulaName>();
+  for (const line of stdout.split("\n")) {
+    // `formulas/<name>.json` or anything under `formulas/<name>/`.
+    const match = /^formulas\/([^/]+?)(?:\.json|\/.+)$/.exec(line);
+    if (match !== null) {
+      names.add(parseFormulaName(match[1]!));
+    }
+  }
+  const exists = async (name: FormulaName) =>
+    access(formulaPath(name)).then(
+      () => true,
+      () => false,
+    );
+  const present = [];
+  for (const name of [...names].sort()) {
+    if (await exists(name)) {
+      present.push(name);
+    }
+  }
+  return Promise.all(present.map(loadFormula));
 }
 
 export async function resolveBranch(branch: string): Promise<CommitSha> {
@@ -120,10 +173,13 @@ export async function resolveBranch(branch: string): Promise<CommitSha> {
 /** Fields which don't affect the build, so changing them doesn't warrant a new release. */
 const UNHASHED_FIELDS: ReadonlySet<string> = new Set<keyof Formula>(["name", "evergreen"]);
 
-/** Short hash over the formula's build inputs, serialised with sorted keys so it's order-independent. */
+/**
+ * Short hash over the formula's build inputs, serialised with sorted keys so it's order-independent.
+ * Empty lists are omitted, so introducing a list field (e.g. `patches`) doesn't change existing hashes.
+ */
 export function formulaHash(formula: Formula): string {
   const inputs = Object.entries(formula)
-    .filter(([key]) => !UNHASHED_FIELDS.has(key))
+    .filter(([key, value]) => !UNHASHED_FIELDS.has(key) && !(Array.isArray(value) && value.length === 0))
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return createHash("sha256").update(JSON.stringify(inputs)).digest("hex").slice(0, 8);
 }
